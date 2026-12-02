@@ -1,0 +1,56 @@
+# Changelog
+
+## Next
+
+- fix: support sentry-sdk 3.x in the sentry integration
+  - configure_scope no longer exists in sentry-sdk 3.x; the tag now lands on the event itself and the mac-address user id uses sentry_sdk.set_user()
+
+## 1.10.0 - 20261024
+
+- feat: parser_database_uri promote connection maintenance params (conn_max_age / conn_health_checks / disable_server_side_cursors / autocommit) from query string to top-level DATABASES keys
+
+## 1.9.0 - 20261020
+
+- feat: add type hints and strict mypy checking
+- feat: ship py.typed marker (PEP 561) for downstream type checking
+
+## 1.8.0 - 20260707
+
+- depend: update dataclass-wizard to v1.0.x
+
+## 1.7.0 - 20260124
+
+- feat: new vises: enum
+
+## 1.6.0 - 20260113
+
+- feat: database URI parser support sqlite with options
+
+## 1.5.1 - 20261216
+
+- chore: maintenance update
+
+## 1.5.0 - 20251203
+
+- refactor: remove funcs manager from abstract models
+
+## 1.4.0 - 20251201
+
+- refactor: change default cache backend to DummyCache
+- feat: add database URI options parser
+
+## 1.3.2 - 20251125
+
+- feat: enhance database URI parsing and add tests
+- refactor: rename objects to funcs in model managers
+- refactor: use composite primary key for group and key fields
+
+## 1.2.1 - 20251123
+
+- refactor: migrate redis dataset to MutableSet implementation
+- feat: reorganize env vars and add cache settings
+- fix: vises influxdb2
+
+## 1.0.3 - 20251115
+
+- first public release
