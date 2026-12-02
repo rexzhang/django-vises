@@ -2,6 +2,8 @@
 
 ## Next
 
+## 1.10.1 - 20261202
+
 - fix: support sentry-sdk 3.x in the sentry integration
   - configure_scope no longer exists in sentry-sdk 3.x; the tag now lands on the event itself and the mac-address user id uses sentry_sdk.set_user()
 
