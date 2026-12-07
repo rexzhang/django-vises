@@ -9,3 +9,4 @@ notifiers
 
 # debug
 logfire
+clickhouse-connect[async]~=1.14.0  # db.clickhouse 封装 (sync+async)

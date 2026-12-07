@@ -44,6 +44,11 @@ module = ["uuid_backport", "uuid_backport.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+# db.clickhouse 对驱动为延迟导入的第三方边界
+module = ["clickhouse_connect", "clickhouse_connect.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 module = ["example_project.*", "manage", "tests.*"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
