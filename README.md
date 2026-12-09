@@ -19,34 +19,42 @@
 
 ```sh
 pip install clickhouse-connect~=1.14.0
-# 需要 AsyncClickHouseConnect 时:
+# 需要 AsyncClickHouseClient 时:
 pip install 'clickhouse-connect[async]~=1.14.0'
 ```
 
 同步用例：
 
 ```python
-from django_vises.db.clickhouse import ClickHouseConfig, ClickHouseConnect
+from django_vises.db.clickhouse import ClickHouseConfig, ClickHouseClient
 
 config = ClickHouseConfig(
     url="http://localhost:8123",
     user="default",
     password="",
     database="emo",
+    connect_timeout_s=10,
+    send_receive_timeout_s=300,
+    driver_options={"tz_mode": "aware"},
 )
-with ClickHouseConnect(config) as conn:
+with ClickHouseClient(config) as conn:
     result = conn.query("SELECT name FROM system.tables WHERE database = {db:String}", {"db": "emo"})
+    rows = result.as_dicts()
     conn.command("CREATE DATABASE IF NOT EXISTS emo")
     conn.insert("t", ["a", "b"], [(1, 2)])
 ```
 
+`connect_timeout_s` 默认 10 秒，`send_receive_timeout_s` 默认 300 秒。`url` 与 `dsn` 至少一个非空；超时与 `insert_batch_size` 必须为正整数。`driver_options` 作为驱动工厂 kwargs 缺省值，DSN 查询参数会覆盖同名 kwargs 项。1.12.0 含类名与 async `open()` 破坏性变更，下游必须绑定 `django_vises~=1.12.0`。
+
 异步用例（AsyncClient 绑定事件循环，长驻复用限同一循环）：
 
 ```python
-from django_vises.db.clickhouse import AsyncClickHouseConnect, ClickHouseConfig
+from django_vises.db.clickhouse import AsyncClickHouseClient, ClickHouseConfig
 
-config = ClickHouseConfig(dsn="clickhouse://user:pass@host:8123/db")
-async with AsyncClickHouseConnect(config) as conn:
+config = ClickHouseConfig(
+    url="", dsn="clickhouse://user:pass@host:8123/db"
+)
+async with AsyncClickHouseClient(config) as conn:
     result = await conn.query("SELECT 1")
     await conn.insert("t", ["a", "b"], [(1, 2)])
 ```

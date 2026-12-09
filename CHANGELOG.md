@@ -2,17 +2,34 @@
 
 ## Next
 
+## 1.12.0 - 20261209
+
+- Breaking changes:
+  - feat!: remove timeout_ms and split timeout fields
+    - use connect_timeout_s / send_receive_timeout_s
+    - the default send/receive timeout changes from 10s to 300s
+  - feat!: rename wrapper classes to Client names
+    - ClickHouseConnect -> ClickHouseClient; AsyncClickHouseConnect -> AsyncClickHouseClient
+  - feat!: rename async connect() to open()
+- feat: support driver_options and ClickHouseQueryResult.as_dicts()
+- fix: normalize nested container datetimes to UTC
+- fix: annotate query() with ClickHouseQueryResult
+- fix: validate timeout fields and insert_batch_size
+  - both must be positive integers
+- fix: require a non-empty url or dsn
+- fix: strip url/dsn whitespace before mode selection
+  - ClickHouseConfig stores the stripped url/dsn values
+
 ## 1.11.0 - 20261207
 
-- feat: 新增 ClickHouse 客户端封装 django_vises.db.clickhouse
-  - 同步 ClickHouseConnect 与异步 AsyncClickHouseConnect 双形态（async 面向 clickhouse-connect[async] 的 AsyncClient，绑定事件循环限同一循环内长驻复用）
-  - query/command/insert 三原语：服务端参数绑定、结果 naive datetime 统一补 UTC、insert 按 insert_batch_size 切批并返回成功提交行数
-  - ClickHouseQueryResult 携带 column_types；ClickHouseConfig 支持 dsn 直通与分字段两种形态，insert_batch_size 构造期校验
-  - 显式生命周期 open()/close()（幂等）与 with 语法糖并存；异步建连/关闭经 asyncio.Lock 串行化
-  - batch_failure_hook 批失败/恢复状态沿通知（sync/async 分池，钩子异常隔离）；驱动异常原样上抛
-  - 驱动 clickhouse-connect~=1.14.0 由使用方自声明（[async] extra 供异步形态；封装对 AsyncClient 延迟导入，仅装同步驱动不影响 import）
-- docs: README 新增 ClickHouse 使用小节
-
+- feat: add the ClickHouse client wrapper django_vises.db.clickhouse
+  - sync ClickHouseConnect and async AsyncClickHouseConnect (async wraps clickhouse-connect[async] AsyncClient and is bound to the creating event loop)
+  - query/command/insert primitives: server-side parameter binding, UTC attachment for naive datetimes, insert batching by insert_batch_size with written row count
+  - ClickHouseQueryResult carries column_types; ClickHouseConfig supports dsn passthrough and field-based configuration; insert_batch_size is validated at construction
+  - idempotent open()/close() lifecycle with with sugar; async connect/close serialized by asyncio.Lock
+  - batch_failure_hook notifies first failure and recovery (separate sync/async pools, hook exceptions isolated); driver exceptions propagate
+  - clickhouse-connect~=1.14.0 is declared by the consumer ([async] extra for async; the wrapper does not import AsyncClient at runtime)
+- docs: add a ClickHouse usage section to README
 
 ## 1.10.1 - 20261202
 

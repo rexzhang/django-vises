@@ -8,29 +8,37 @@
   无跨调用缓冲。AsyncClient 绑定创建时的事件循环, 长驻复用限同一循环。
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import TracebackType
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import urlparse
 
 import clickhouse_connect
 from clickhouse_connect.driver.client import Client
+from clickhouse_connect.driver.query import QueryResult
+
+if TYPE_CHECKING:
+    from clickhouse_connect.driver.asyncclient import AsyncClient
 
 logger = logging.getLogger(__name__)
 
-UTC = timezone.utc
+__all__ = [
+    "AsyncClickHouseClient",
+    "ClickHouseClient",
+    "ClickHouseConfig",
+    "ClickHouseQueryResult",
+    "batch_failure_hook",
+]
 
 batch_failure_hook: Callable[[str], None] | None = None
 """批写入首次失败与恢复的通知钩子 (默认仅日志); 钩子自身的异常会被记录并吞掉,
 不影响写入结果与原驱动异常。"""
-
-# 写入失败状态沿 (模块级, sync/async 分池): 跨实例去重首败通知并在恢复时上报。
-_sync_write_failed = False
-_async_write_failed = False
 
 
 def _notify(message: str) -> None:
@@ -43,20 +51,89 @@ def _notify(message: str) -> None:
         logger.exception("batch_failure_hook raised; ignored")
 
 
+# 写入失败状态沿 (模块级, sync/async 分状态): 跨实例去重首败通知并在恢复时上报。
+@dataclass
+class _WriteFailureState:
+    mode: str
+    failed: bool = False
+
+    def record_failure(self, table: str, written: int, exc: Exception) -> None:
+        logger.error(
+            f"batch insert failed after {written} rows: table={table} error={exc}"
+        )
+        if self.failed:
+            return
+        self.failed = True
+        _notify(f"clickhouse {self.mode} batch write failed: {table}")
+
+    def record_recovery(self, table: str) -> None:
+        if not self.failed:
+            return
+        self.failed = False
+        logger.info(f"clickhouse {self.mode} batch write recovered: table={table}")
+        _notify(f"clickhouse {self.mode} batch write recovered: {table}")
+
+
+_sync_write_state = _WriteFailureState("sync")
+_async_write_state = _WriteFailureState("async")
+
+
+_RESERVED_DRIVER_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "dsn",
+        "host",
+        "port",
+        "interface",
+        "username",
+        "user",
+        "user_name",
+        "password",
+        "database",
+        "access_token",
+        "token_provider",
+        "connect_timeout",
+        "send_receive_timeout",
+    }
+)
+
+
+def _validate_positive_int(name: str, value: int) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{name} 必须为正整数: {value!r}")
+
+
 @dataclass(frozen=True)
 class ClickHouseConfig:
     url: str
     user: str = "default"
     password: str = ""
     database: str = ""
-    timeout_ms: int = 10_000
+    connect_timeout_s: int = 10
+    send_receive_timeout_s: int = 300
     insert_batch_size: int = 1_000
     dsn: str = ""
     """带凭据的整段 DSN (非空时原样透传驱动 `dsn` 参数, 优先于分字段)。"""
+    driver_options: Mapping[str, Any] = field(default_factory=dict)
+    """驱动工厂 kwargs 缺省值; DSN 查询参数在驱动侧覆盖同名 kwargs。"""
 
     def __post_init__(self) -> None:
-        if self.insert_batch_size <= 0:
-            raise ValueError(f"insert_batch_size 必须为正数: {self.insert_batch_size}")
+        object.__setattr__(self, "url", self.url.strip())
+        object.__setattr__(self, "dsn", self.dsn.strip())
+        if not (self.url or self.dsn):
+            raise ValueError("url 与 dsn 至少需要一个非空")
+        _validate_positive_int("connect_timeout_s", self.connect_timeout_s)
+        _validate_positive_int("send_receive_timeout_s", self.send_receive_timeout_s)
+        _validate_positive_int("insert_batch_size", self.insert_batch_size)
+        if not isinstance(self.driver_options, Mapping):
+            raise ValueError(
+                f"driver_options 必须为 Mapping: {type(self.driver_options).__name__}"
+            )
+        for key in self.driver_options:
+            if not isinstance(key, str):
+                raise ValueError(f"driver_options 的键必须为字符串: {key!r}")
+            if key in _RESERVED_DRIVER_OPTION_KEYS:
+                raise ValueError(f"driver_options 不允许包含保留键: {key}")
+        object.__setattr__(self, "driver_options", dict(self.driver_options))
 
 
 @dataclass(frozen=True)
@@ -66,14 +143,31 @@ class ClickHouseQueryResult:
     column_types: tuple[str, ...] = ()
     """各列的驱动类型名 (如 Nullable(String)); 由 query 结果填充。"""
 
+    def as_dicts(self) -> list[dict[str, Any]]:
+        return [dict(zip(self.column_names, row)) for row in self.rows]
 
-def _attach_utc(value: Any) -> Any:
-    if isinstance(value, datetime) and value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
+
+def _normalize_utc(value: Any) -> Any:
+    """递归补 UTC: 嵌套 tuple/list/dict 内的 naive datetime 均按 UTC 解释。"""
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    if type(value) is tuple:
+        return tuple(_normalize_utc(item) for item in value)
+    if type(value) is list:
+        return [_normalize_utc(item) for item in value]
+    if type(value) is dict:
+        return {key: _normalize_utc(item) for key, item in value.items()}
     return value
 
 
-def _parse_endpoint(url: str) -> tuple[str, str, int]:
+@dataclass(frozen=True)
+class _Endpoint:
+    interface: str
+    host: str
+    port: int
+
+
+def _parse_endpoint(url: str) -> _Endpoint:
     parsed = urlparse(url)
     interface = (parsed.scheme or "http").lower()
     host = parsed.hostname or "localhost"
@@ -81,15 +175,51 @@ def _parse_endpoint(url: str) -> tuple[str, str, int]:
         port = parsed.port
     else:
         port = 8443 if interface == "https" else 8123
-    return interface, host, port
+    return _Endpoint(interface, host, port)
 
 
-def _batch_kwargs(config: ClickHouseConfig) -> dict[str, Any]:
-    timeout = max(1, config.timeout_ms // 1000)
-    return {"connect_timeout": timeout, "send_receive_timeout": timeout}
+def _client_kwargs(config: ClickHouseConfig) -> dict[str, Any]:
+    kwargs: dict[str, Any] = dict(config.driver_options)
+    kwargs["connect_timeout"] = config.connect_timeout_s
+    kwargs["send_receive_timeout"] = config.send_receive_timeout_s
+    if config.dsn:
+        kwargs["dsn"] = config.dsn
+        kwargs["database"] = config.database
+        return kwargs
+    endpoint = _parse_endpoint(config.url)
+    kwargs.update(
+        host=endpoint.host,
+        port=endpoint.port,
+        interface=endpoint.interface,
+        username=config.user,
+        password=config.password,
+        database=config.database,
+    )
+    return kwargs
 
 
-class ClickHouseConnect:
+def _map_query_result(result: QueryResult) -> ClickHouseQueryResult:
+    rows = [tuple(_normalize_utc(v) for v in row) for row in result.result_rows]
+    column_types = tuple(col_type.name for col_type in result.column_types)
+    return ClickHouseQueryResult(
+        column_names=tuple(result.column_names),
+        rows=rows,
+        column_types=column_types,
+    )
+
+
+def _bound_parameters(parameters: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    return dict(parameters) if parameters else None
+
+
+def _batches(
+    rows: Sequence[Sequence[Any]], size: int
+) -> Iterator[list[tuple[Any, ...]]]:
+    for start in range(0, len(rows), size):
+        yield [tuple(row) for row in rows[start : start + size]]
+
+
+class ClickHouseClient:
     """同步客户端封装。显式 `open()`/`close()` 长驻复用, 或 `with` 语法糖。"""
 
     def __init__(self, config: ClickHouseConfig) -> None:
@@ -100,23 +230,7 @@ class ClickHouseConnect:
         """幂等建连: 已连接时无操作。"""
         if self._client is not None:
             return
-        kwargs: dict[str, Any] = dict(_batch_kwargs(self._config))
-        if self._config.dsn:
-            client = clickhouse_connect.get_client(
-                dsn=self._config.dsn, database=self._config.database, **kwargs
-            )
-        else:
-            interface, host, port = _parse_endpoint(self._config.url)
-            client = clickhouse_connect.get_client(
-                host=host,
-                port=port,
-                interface=interface,
-                username=self._config.user,
-                password=self._config.password,
-                database=self._config.database,
-                **kwargs,
-            )
-        self._client = client
+        self._client = clickhouse_connect.get_client(**_client_kwargs(self._config))
 
     def close(self) -> None:
         """幂等关闭: 未连接时无操作; 驱动关闭成功后清空引用。"""
@@ -142,59 +256,39 @@ class ClickHouseConnect:
             raise RuntimeError("客户端未连接: 先使用 with 语句或调用 open()")
         return self._client
 
-    def query(self, sql: str, parameters: Mapping[str, Any] | None = None) -> Any:
+    def query(
+        self, sql: str, parameters: Mapping[str, Any] | None = None
+    ) -> ClickHouseQueryResult:
         result = self._require_client().query(
-            sql, parameters=dict(parameters) if parameters else None
+            sql, parameters=_bound_parameters(parameters)
         )
-        rows = [tuple(_attach_utc(v) for v in row) for row in result.result_rows]
-        column_types = tuple(col_type.name for col_type in result.column_types)
-        return ClickHouseQueryResult(
-            column_names=tuple(result.column_names),
-            rows=rows,
-            column_types=column_types,
-        )
+        return _map_query_result(result)
 
     def command(self, sql: str, parameters: Mapping[str, Any] | None = None) -> str:
         result = self._require_client().command(
-            sql, parameters=dict(parameters) if parameters else None
+            sql, parameters=_bound_parameters(parameters)
         )
         return str(result)
 
     def insert(
         self, table: str, columns: Sequence[str], rows: Sequence[Sequence[Any]]
     ) -> int:
-        global _sync_write_failed
         client = self._require_client()
         if not rows:
             return 0
         written = 0
-        start = 0
-        size = self._config.insert_batch_size
         try:
-            while start < len(rows):
-                batch = [tuple(row) for row in rows[start : start + size]]
+            for batch in _batches(rows, self._config.insert_batch_size):
                 client.insert(table=table, data=batch, column_names=list(columns))
                 written += len(batch)
-                start += size
         except Exception as exc:
-            logger.error(
-                "batch insert failed after %s rows: table=%s error=%s",
-                written,
-                table,
-                exc,
-            )
-            if not _sync_write_failed:
-                _sync_write_failed = True
-                _notify(f"clickhouse sync batch write failed: {table}")
+            _sync_write_state.record_failure(table, written, exc)
             raise
-        if _sync_write_failed:
-            _sync_write_failed = False
-            logger.info("clickhouse sync batch write recovered: table=%s", table)
-            _notify(f"clickhouse sync batch write recovered: {table}")
+        _sync_write_state.record_recovery(table)
         return written
 
 
-class AsyncClickHouseConnect:
+class AsyncClickHouseClient:
     """异步客户端封装 (AsyncClient 绑定事件循环, 长驻复用限同一循环)。
 
     建连与关闭经 `asyncio.Lock` 串行化, 防并发空引用竞态。
@@ -202,30 +296,16 @@ class AsyncClickHouseConnect:
 
     def __init__(self, config: ClickHouseConfig) -> None:
         self._config = config
-        self._aclient: Any | None = None
+        self._aclient: AsyncClient | None = None
         self._lock = asyncio.Lock()
 
-    async def connect(self) -> None:
+    async def open(self) -> None:
         async with self._lock:
             if self._aclient is not None:
                 return
-            kwargs: dict[str, Any] = dict(_batch_kwargs(self._config))
-            if self._config.dsn:
-                aclient = await clickhouse_connect.get_async_client(
-                    dsn=self._config.dsn, database=self._config.database, **kwargs
-                )
-            else:
-                interface, host, port = _parse_endpoint(self._config.url)
-                aclient = await clickhouse_connect.get_async_client(
-                    host=host,
-                    port=port,
-                    interface=interface,
-                    username=self._config.user,
-                    password=self._config.password,
-                    database=self._config.database,
-                    **kwargs,
-                )
-            self._aclient = aclient
+            self._aclient = await clickhouse_connect.get_async_client(
+                **_client_kwargs(self._config)
+            )
 
     async def close(self) -> None:
         async with self._lock:
@@ -235,7 +315,7 @@ class AsyncClickHouseConnect:
             self._aclient = None
 
     async def __aenter__(self) -> Self:
-        await self.connect()
+        await self.open()
         return self
 
     async def __aexit__(
@@ -246,62 +326,42 @@ class AsyncClickHouseConnect:
     ) -> None:
         await self.close()
 
-    def _require_client(self) -> Any:
+    def _require_client(self) -> AsyncClient:
         if self._aclient is None:
-            raise RuntimeError("客户端未连接: 先使用 async with 语句或 await connect()")
+            raise RuntimeError("客户端未连接: 先使用 async with 语句或 await open()")
         return self._aclient
 
-    async def query(self, sql: str, parameters: Mapping[str, Any] | None = None) -> Any:
+    async def query(
+        self, sql: str, parameters: Mapping[str, Any] | None = None
+    ) -> ClickHouseQueryResult:
         result = await self._require_client().query(
-            sql, parameters=dict(parameters) if parameters else None
+            sql, parameters=_bound_parameters(parameters)
         )
-        rows = [tuple(_attach_utc(v) for v in row) for row in result.result_rows]
-        column_types = tuple(col_type.name for col_type in result.column_types)
-        return ClickHouseQueryResult(
-            column_names=tuple(result.column_names),
-            rows=rows,
-            column_types=column_types,
-        )
+        return _map_query_result(result)
 
     async def command(
         self, sql: str, parameters: Mapping[str, Any] | None = None
     ) -> str:
         result = await self._require_client().command(
-            sql, parameters=dict(parameters) if parameters else None
+            sql, parameters=_bound_parameters(parameters)
         )
         return str(result)
 
     async def insert(
         self, table: str, columns: Sequence[str], rows: Sequence[Sequence[Any]]
     ) -> int:
-        global _async_write_failed
         aclient = self._require_client()
         if not rows:
             return 0
         written = 0
-        size = self._config.insert_batch_size
-        start = 0
         try:
-            while start < len(rows):
-                batch = [tuple(row) for row in rows[start : start + size]]
+            for batch in _batches(rows, self._config.insert_batch_size):
                 await aclient.insert(
                     table=table, data=batch, column_names=list(columns)
                 )
                 written += len(batch)
-                start += size
         except Exception as exc:
-            logger.error(
-                "batch insert failed after %s rows: table=%s error=%s",
-                written,
-                table,
-                exc,
-            )
-            if not _async_write_failed:
-                _async_write_failed = True
-                _notify(f"clickhouse async batch write failed: {table}")
+            _async_write_state.record_failure(table, written, exc)
             raise
-        if _async_write_failed:
-            _async_write_failed = False
-            logger.info("clickhouse async batch write recovered: table=%s", table)
-            _notify(f"clickhouse async batch write recovered: {table}")
+        _async_write_state.record_recovery(table)
         return written
