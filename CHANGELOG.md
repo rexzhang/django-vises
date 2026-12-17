@@ -1,98 +1,117 @@
-# Changelog
+# 更新日志
 
 ## Next
 
+- docs: 重写中文文档体系并补充文档校验
+  - 新增 docs/、AGENTS.md 与中文源码注释，重写 README、CHANGELOG 与示例 README
+  - 新增 tests/test_docs.py 校验 UTF-8、相对链接、Python 代码块与 Markdown 格式
+
 ## 1.13.0 - 20261217
 
-- Breaking changes:
-  - feat!: rework Redis set wrapper
-    - drop MutableSet inheritance, iteration, and constructor clear/iterable side effects
-    - add explicit add/discard/pop/clear/members with bool return values
-    - use SPOP in pop() instead of SMEMBERS
-    - reject bool in RedisSetInt and encode RedisSetUUID as the standard hyphenated string
-    - make __repr__ include only the class name and key without reading Redis
-- docs: add a Redis set usage section to README
+- 破坏性变更:
+  - feat!: 重写 Redis set 封装
+    - 移除 MutableSet 继承、迭代及构造时的 clear/iterable 副作用
+    - 提供显式 add/discard/pop/clear/members 并返回 bool 值
+    - pop() 改用 SPOP 替代 SMEMBERS
+    - RedisSetInt 拒绝 bool，RedisSetUUID 改用标准带连字符字符串编码
+    - __repr__ 仅包含类名与 key，不读取 Redis
+- docs: 在 README 增加 Redis set 使用章节
 
 ## 1.12.0 - 20261209
 
-- Breaking changes:
-  - feat!: remove timeout_ms and split timeout fields
-    - use connect_timeout_s / send_receive_timeout_s
-    - the default send/receive timeout changes from 10s to 300s
-  - feat!: rename wrapper classes to Client names
-    - ClickHouseConnect -> ClickHouseClient; AsyncClickHouseConnect -> AsyncClickHouseClient
-  - feat!: rename async connect() to open()
-- feat: support driver_options and ClickHouseQueryResult.as_dicts()
-- fix: normalize nested container datetimes to UTC
-- fix: annotate query() with ClickHouseQueryResult
-- fix: validate timeout fields and insert_batch_size
-  - both must be positive integers
-- fix: require a non-empty url or dsn
-- fix: strip url/dsn whitespace before mode selection
-  - ClickHouseConfig stores the stripped url/dsn values
+- 破坏性变更:
+  - feat!: 移除 timeout_ms 并拆分超时字段
+    - 使用 connect_timeout_s / send_receive_timeout_s
+    - 默认 send/receive 超时从 10s 调整为 300s
+  - feat!: 将封装类重命名为 Client 名称
+    - ClickHouseConnect -> ClickHouseClient
+    - AsyncClickHouseConnect -> AsyncClickHouseClient
+  - feat!: 将异步 connect() 重命名为 open()
+- feat: 支持 driver_options 与 ClickHouseQueryResult.as_dicts()
+- fix: 将嵌套容器中的 datetime 归一化为 UTC
+- fix: 为 query() 标注 ClickHouseQueryResult 返回类型
+- fix: 校验 timeout 字段与 insert_batch_size
+  - 两者必须为正整数
+- fix: 要求 url 或 dsn 非空
+- fix: 在选择模式前去除 url/dsn 首尾空白
+  - ClickHouseConfig 保存去除空白后的 url/dsn 值
 
 ## 1.11.0 - 20261207
 
-- feat: add the ClickHouse client wrapper django_vises.db.clickhouse
-  - sync ClickHouseConnect and async AsyncClickHouseConnect (async wraps clickhouse-connect[async] AsyncClient and is bound to the creating event loop)
-  - query/command/insert primitives: server-side parameter binding, UTC attachment for naive datetimes, insert batching by insert_batch_size with written row count
-  - ClickHouseQueryResult carries column_types; ClickHouseConfig supports dsn passthrough and field-based configuration; insert_batch_size is validated at construction
-  - idempotent open()/close() lifecycle with with sugar; async connect/close serialized by asyncio.Lock
-  - batch_failure_hook notifies first failure and recovery (separate sync/async pools, hook exceptions isolated); driver exceptions propagate
-  - clickhouse-connect~=1.14.0 is declared by the consumer ([async] extra for async; the wrapper does not import AsyncClient at runtime)
-- docs: add a ClickHouse usage section to README
+- feat: 新增 ClickHouse 客户端封装 django_vises.db.clickhouse
+  - 同步 ClickHouseConnect 与异步 AsyncClickHouseConnect
+  - 异步封装 clickhouse-connect[async] 的 AsyncClient
+  - 绑定到创建时的事件循环
+  - query/command/insert 原语：服务端参数绑定
+  - 为 naive datetime 补充 UTC
+  - 按 insert_batch_size 分批插入并返回写入行数
+  - ClickHouseQueryResult 携带 column_types
+  - ClickHouseConfig 支持 dsn 透传与按字段配置
+  - insert_batch_size 在构造时校验
+  - 幂等 open()/close() 生命周期并提供 with 语法糖
+  - 异步 connect/close 通过 asyncio.Lock 串行化
+  - batch_failure_hook 通知首次失败与恢复
+  - 同步/异步独立状态，钩子异常隔离；驱动异常原样传播
+  - clickhouse-connect~=1.14.0 由使用方声明
+  - 异步使用 [async] extra；封装运行时无需导入 AsyncClient
+- docs: 在 README 增加 ClickHouse 使用章节
 
 ## 1.10.1 - 20261202
 
-- fix: support sentry-sdk 3.x in the sentry integration
-  - configure_scope no longer exists in sentry-sdk 3.x; the tag now lands on the event itself and the mac-address user id uses sentry_sdk.set_user()
+- fix: 支持 sentry 集成中的 sentry-sdk 3.x
+  - sentry-sdk 3.x 中不再有 configure_scope
+  - 标签改为写入事件本身
+  - mac 地址用户 ID 改用 sentry_sdk.set_user()
 
 ## 1.10.0 - 20261024
 
-- feat: parser_database_uri promote connection maintenance params (conn_max_age / conn_health_checks / disable_server_side_cursors / autocommit) from query string to top-level DATABASES keys
+- feat: parser_database_uri 将连接维护参数提升为 DATABASES 顶层键
+  - 连接维护参数：conn_max_age / conn_health_checks
+  - disable_server_side_cursors / autocommit
+  - 以上参数从 query string 提升至 DATABASES 顶层键
 
 ## 1.9.0 - 20261020
 
-- feat: add type hints and strict mypy checking
-- feat: ship py.typed marker (PEP 561) for downstream type checking
+- feat: 增加类型标注与 strict mypy 检查
+- feat: 发布 py.typed 标记（PEP 561）供下游类型检查
 
 ## 1.8.0 - 20260707
 
-- depend: update dataclass-wizard to v1.0.x
+- chore: 将 dataclass-wizard 更新到 v1.0.x
 
 ## 1.7.0 - 20260124
 
-- feat: new vises: enum
+- feat: 新增枚举 vises: enum
 
 ## 1.6.0 - 20260113
 
-- feat: database URI parser support sqlite with options
+- feat: 数据库 URI 解析支持带 options 的 sqlite
 
 ## 1.5.1 - 20261216
 
-- chore: maintenance update
+- chore: 维护性更新
 
 ## 1.5.0 - 20251203
 
-- refactor: remove funcs manager from abstract models
+- refactor: 从抽象模型中移除 funcs manager
 
 ## 1.4.0 - 20251201
 
-- refactor: change default cache backend to DummyCache
-- feat: add database URI options parser
+- refactor: 将默认 cache backend 改为 DummyCache
+- feat: 增加数据库 URI options 解析
 
 ## 1.3.2 - 20251125
 
-- feat: enhance database URI parsing and add tests
-- refactor: rename objects to funcs in model managers
-- refactor: use composite primary key for group and key fields
+- feat: 增强数据库 URI 解析并补充测试
+- refactor: 将模型 manager 中的 objects 重命名为 funcs
+- refactor: 为 group 与 key 字段使用复合主键
 
 ## 1.2.1 - 20251123
 
-- refactor: migrate redis dataset to MutableSet implementation
-- feat: reorganize env vars and add cache settings
+- refactor: 将 redis dataset 迁移到 MutableSet 实现
+- feat: 重整环境变量并增加 cache 设置
 - fix: vises influxdb2
 
 ## 1.0.3 - 20251115
 
-- first public release
+- 首次公开发布

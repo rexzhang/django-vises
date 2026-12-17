@@ -9,6 +9,10 @@ from django_vises.deploy.deploy_stage import DeployStage
 class EnvVarAbc(EnvWizard):
     """在 dj_project/ev.py 中被集成并实例化为 EV
     在 django 项目中以 from dj_project.ev import EV 的方式使用
+
+    子类可通过 EnvWizard.Meta.env_file 指定要加载的 .env 文件，
+    例如 env_file = Path(".env")，用法示例见文件末尾注释。
+    字段按部署环境、安全、数据库、Cache 等分组，默认值与说明见各字段注释。
     """
 
     # 部署环境

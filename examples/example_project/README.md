@@ -1,8 +1,8 @@
-# Example Project for Django-Vises
+# Django-Vises 示例项目
 
-## Init Python Venv Environment
+## 初始化 Python 虚拟环境
 
-- run it at the root of the repository
+在仓库根目录执行：
 
 ```shell
 pip install -U -e . -r ./requirements.txt

@@ -17,6 +17,11 @@ _DATABASES_TOP_LEVEL_KEYS: dict[str, str] = {
 def _parser_sqlite_uri(
     data: ParseResult, base_dir: Path | None = None
 ) -> dict[str, Any]:
+    """解析 sqlite URI 为 DATABASES 基础字典。
+
+    host 或 path 作为文件名，未指定时使用 SQLITE_FILE_NAME；
+    传入 base_dir 时与文件名拼接，绝对路径保持原样。
+    """
     if data.hostname:
         sqlite_file_name = data.hostname
 
@@ -36,7 +41,7 @@ def _parser_sqlite_uri(
 
 
 def _parser_service_sql_uri(data: ParseResult, engine: str) -> dict[str, Any]:
-    """postgresql/mysql..."""
+    """解析 postgresql/mysql 等服务型数据库 URI 为基础字典，engine 由调用方指定。"""
     return {
         "ENGINE": engine,
         "HOST": data.hostname,
@@ -48,6 +53,12 @@ def _parser_service_sql_uri(data: ParseResult, engine: str) -> dict[str, Any]:
 
 
 def _parser_options(query: str) -> dict[str, Any]:
+    """解析 query string 为驱动参数 OPTIONS 字典。
+
+    值 true/false（不区分大小写）转为 bool，数字字符串转为 int/float，
+    其余保持字符串；键按 "." 分层构造嵌套字典，例如 pool.min_size=1
+    转为 {"pool": {"min_size": 1}}。
+    """
     if not query:
         return {}
 
@@ -87,10 +98,12 @@ def _parser_options(query: str) -> dict[str, Any]:
 
 
 def parser_database_uri(uri: str, base_dir: Path | None = None) -> dict[str, Any]:
-    """返回 Django settings DATABASES 字典
+    """将数据库 URI 转换为 Django DATABASES 字典。
 
-    query string 中的连接维护参数 (_DATABASES_TOP_LEVEL_KEYS) 映射为
-    DATABASES 顶层键, 其余参数进入 OPTIONS (驱动参数)
+    支持 sqlite、postgresql/postgres；不支持的 scheme 抛 ValueError。
+    sqlite 的路径与 base_dir 规则见 _parser_sqlite_uri；query 参数解析规则
+    见 _parser_options；_DATABASES_TOP_LEVEL_KEYS 中的连接维护参数提升为
+    DATABASES 顶层键，其余驱动参数进入 OPTIONS。
     """
     data = urlparse(uri)
     match data.scheme:

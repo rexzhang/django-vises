@@ -104,26 +104,40 @@ def _validate_positive_int(name: str, value: int) -> None:
 
 @dataclass(frozen=True)
 class ClickHouseConfig:
+    """ClickHouse 连接配置。
+
+    通过 url 与分字段配置连接，或通过 dsn 透传整段 DSN；
+    超时与分批大小必须为正整数，driver_options 作为驱动工厂 kwargs 缺省值；
+    各字段校验与保留键限制见 __post_init__。
+    """
+
     url: str
     user: str = "default"
     password: str = ""
     database: str = ""
     connect_timeout_s: int = 10
+    """连接超时秒数；必须为正整数。"""
     send_receive_timeout_s: int = 300
+    """发送与接收超时秒数；必须为正整数。"""
     insert_batch_size: int = 1_000
+    """单次 insert 分批写入大小；必须为正整数。"""
     dsn: str = ""
     """带凭据的整段 DSN (非空时原样透传驱动 `dsn` 参数, 优先于分字段)。"""
     driver_options: Mapping[str, Any] = field(default_factory=dict)
     """驱动工厂 kwargs 缺省值; DSN 查询参数在驱动侧覆盖同名 kwargs。"""
 
     def __post_init__(self) -> None:
+        # 去除 url 与 dsn 首尾空白
         object.__setattr__(self, "url", self.url.strip())
         object.__setattr__(self, "dsn", self.dsn.strip())
+        # url 与 dsn 至少需要一个非空
         if not (self.url or self.dsn):
             raise ValueError("url 与 dsn 至少需要一个非空")
+        # 超时与分批大小必须为正整数
         _validate_positive_int("connect_timeout_s", self.connect_timeout_s)
         _validate_positive_int("send_receive_timeout_s", self.send_receive_timeout_s)
         _validate_positive_int("insert_batch_size", self.insert_batch_size)
+        # driver_options 必须为字符串键的 Mapping，且不允许保留键
         if not isinstance(self.driver_options, Mapping):
             raise ValueError(
                 f"driver_options 必须为 Mapping: {type(self.driver_options).__name__}"
@@ -133,6 +147,7 @@ class ClickHouseConfig:
                 raise ValueError(f"driver_options 的键必须为字符串: {key!r}")
             if key in _RESERVED_DRIVER_OPTION_KEYS:
                 raise ValueError(f"driver_options 不允许包含保留键: {key}")
+        # 复制为普通 dict，避免外部映射变化影响冻结配置
         object.__setattr__(self, "driver_options", dict(self.driver_options))
 
 
@@ -144,6 +159,7 @@ class ClickHouseQueryResult:
     """各列的驱动类型名 (如 Nullable(String)); 由 query 结果填充。"""
 
     def as_dicts(self) -> list[dict[str, Any]]:
+        """按列名将结果行转换为字典列表。"""
         return [dict(zip(self.column_names, row)) for row in self.rows]
 
 
@@ -259,12 +275,14 @@ class ClickHouseClient:
     def query(
         self, sql: str, parameters: Mapping[str, Any] | None = None
     ) -> ClickHouseQueryResult:
+        """执行查询并返回 ClickHouseQueryResult；parameters 使用服务端参数绑定。"""
         result = self._require_client().query(
             sql, parameters=_bound_parameters(parameters)
         )
         return _map_query_result(result)
 
     def command(self, sql: str, parameters: Mapping[str, Any] | None = None) -> str:
+        """执行不返回结果集的 SQL 命令并返回字符串结果。"""
         result = self._require_client().command(
             sql, parameters=_bound_parameters(parameters)
         )
@@ -273,6 +291,7 @@ class ClickHouseClient:
     def insert(
         self, table: str, columns: Sequence[str], rows: Sequence[Sequence[Any]]
     ) -> int:
+        """按 insert_batch_size 分批写入并返回实际写入行数；空 rows 返回 0。"""
         client = self._require_client()
         if not rows:
             return 0
@@ -334,6 +353,7 @@ class AsyncClickHouseClient:
     async def query(
         self, sql: str, parameters: Mapping[str, Any] | None = None
     ) -> ClickHouseQueryResult:
+        """异步执行查询并返回 ClickHouseQueryResult；parameters 使用服务端参数绑定。"""
         result = await self._require_client().query(
             sql, parameters=_bound_parameters(parameters)
         )
@@ -342,6 +362,7 @@ class AsyncClickHouseClient:
     async def command(
         self, sql: str, parameters: Mapping[str, Any] | None = None
     ) -> str:
+        """异步执行不返回结果集的 SQL 命令并返回字符串结果。"""
         result = await self._require_client().command(
             sql, parameters=_bound_parameters(parameters)
         )
@@ -350,6 +371,7 @@ class AsyncClickHouseClient:
     async def insert(
         self, table: str, columns: Sequence[str], rows: Sequence[Sequence[Any]]
     ) -> int:
+        """异步按 insert_batch_size 分批写入并返回实际写入行数；空 rows 返回 0。"""
         aclient = self._require_client()
         if not rows:
             return 0
