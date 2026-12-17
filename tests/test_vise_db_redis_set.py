@@ -1,273 +1,420 @@
+from collections.abc import Callable, Iterator, MutableSet
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+import redis
 
-from django_vises.db.redis_set import RedisSetInt, RedisSetStr, RedisSetUUID
+from django_vises.db.redis_set import (
+    DEFAULT_REDIS_URI,
+    RedisSetInt,
+    RedisSetStr,
+    RedisSetUUID,
+)
 
 from .common import REDIS_URI
 
+_KEY_PREFIX = "test:redis_set"
+_STR_APPLE = "apple"
+_STR_BANANA = "banana"
+_STR_CHERRY = "cherry"
+_INT_TEN = 10
+_INT_TWENTY = 20
+_INT_THIRTY = 30
+_UUID_VALUE = UUID("12345678-1234-5678-1234-567812345678")
+_UUID_STRING_LENGTH = 36
+_UNICODE_VALUE = "café-你好"
+
+
+class RecordingClient:
+    def __init__(self, client: redis.Redis) -> None:
+        self._client = client
+        self.calls: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._client, name)
+        if not callable(attr):
+            return attr
+
+        def record(*args: object, **kwargs: object) -> object:
+            self.calls.append(name)
+            return attr(*args, **kwargs)
+
+        return record
+
 
 @pytest.fixture
-def test_values_str():
-    return ("apple", "banana", "cherry")
+def raw_client() -> Iterator[redis.Redis]:
+    client = redis.from_url(REDIS_URI)
+    yield client
+    client.close()
 
 
 @pytest.fixture
-def empty_set_str():
-    return RedisSetStr(redis_uri=REDIS_URI)
+def key(raw_client: redis.Redis) -> Iterator[str]:
+    value = f"{_KEY_PREFIX}:{uuid4().hex}"
+    yield value
+    raw_client.delete(value)
 
 
 @pytest.fixture
-def default_set_str(test_values_str):
-    return RedisSetStr(test_values_str, redis_uri=REDIS_URI)
+def set_str(key: str) -> RedisSetStr:
+    return RedisSetStr(key, redis_uri=REDIS_URI)
+
+
+@pytest.fixture
+def set_int(key: str) -> RedisSetInt:
+    return RedisSetInt(key, redis_uri=REDIS_URI)
+
+
+@pytest.fixture
+def set_uuid(key: str) -> RedisSetUUID:
+    return RedisSetUUID(key, redis_uri=REDIS_URI)
+
+
+@pytest.fixture
+def make_recorded_set(
+    monkeypatch: pytest.MonkeyPatch, raw_client: redis.Redis
+) -> Callable[[type, str], tuple[Any, RecordingClient]]:
+    def make(set_cls: type, set_key: str) -> tuple[Any, RecordingClient]:
+        proxy = RecordingClient(raw_client)
+        monkeypatch.setattr(redis, "from_url", lambda **kwargs: proxy)
+        return set_cls(set_key, redis_uri=REDIS_URI), proxy
+
+    return make
+
+
+def test_default_redis_uri() -> None:
+    assert DEFAULT_REDIS_URI == "redis://localhost:6379/0"
+
+
+def test_empty_key_raises_value_error() -> None:
+    with pytest.raises(ValueError):
+        RedisSetStr("", redis_uri=REDIS_URI)
+
+
+def test_constructor_does_not_clear_existing_members(
+    raw_client: redis.Redis, key: str
+) -> None:
+    raw_client.sadd(key, "existing")
+
+    instance = RedisSetStr(key, redis_uri=REDIS_URI)
+
+    assert raw_client.smembers(key) == {b"existing"}
+    assert instance.members() == {"existing"}
+
+
+def test_constructor_emits_no_commands(
+    make_recorded_set: Callable[[type, str], tuple[Any, RecordingClient]], key: str
+) -> None:
+    instance, proxy = make_recorded_set(RedisSetStr, key)
+
+    assert instance.key == key
+    assert proxy.calls == []
+
+
+@pytest.mark.parametrize(
+    ("set_cls", "expected_repr"),
+    [
+        (RedisSetStr, "RedisSetStr"),
+        (RedisSetInt, "RedisSetInt"),
+        (RedisSetUUID, "RedisSetUUID"),
+    ],
+)
+def test_repr_exact_without_redis_commands(
+    make_recorded_set: Callable[[type, str], tuple[Any, RecordingClient]],
+    key: str,
+    set_cls: type,
+    expected_repr: str,
+) -> None:
+    instance, proxy = make_recorded_set(set_cls, key)
+
+    assert repr(instance) == f"{expected_repr}(key={key!r})"
+    assert proxy.calls == []
 
 
 class TestRedisSetStr:
-    def test_initial_set_is_empty(self, empty_set_str):
-        """测试一个新创建的集合是否为空。"""
-        assert len(empty_set_str) == 0
-        assert "test" not in empty_set_str
+    def test_initial_set_is_empty(self, set_str: RedisSetStr) -> None:
+        assert len(set_str) == 0
+        assert "test" not in set_str
+        assert set_str.members() == set()
 
-    def test_add_and_membership(self, empty_set_str):
-        """测试添加字符串元素和成员资格。"""
-        empty_set_str.add("hello")
-        empty_set_str.add("world")
-        assert len(empty_set_str) == 2
-        assert "hello" in empty_set_str
-        assert "python" not in empty_set_str
+    def test_add_returns_bool(self, set_str: RedisSetStr) -> None:
+        assert set_str.add(_STR_APPLE) is True
+        assert set_str.add(_STR_APPLE) is False
+        assert set_str.add(_STR_BANANA) is True
+        assert len(set_str) == 2
+        assert _STR_APPLE in set_str
+        assert _STR_CHERRY not in set_str
+        assert set_str.members() == {_STR_APPLE, _STR_BANANA}
 
-    def test_add_duplicate_string(self, default_set_str):
-        """测试添加重复字符串，长度不应改变。"""
-        initial_len = len(default_set_str)
-        default_set_str.add("apple")
-        assert len(default_set_str) == initial_len
+    def test_discard_returns_bool(self, set_str: RedisSetStr) -> None:
+        set_str.add(_STR_APPLE)
+        set_str.add(_STR_BANANA)
 
-    def test_add_empty_string(self, empty_set_str):
-        """测试集合可以存储空字符串。"""
-        empty_set_str.add("")
-        assert len(empty_set_str) == 1
-        assert "" in empty_set_str
+        assert set_str.discard(_STR_BANANA) is True
+        assert set_str.discard(_STR_BANANA) is False
+        assert len(set_str) == 1
+        assert _STR_BANANA not in set_str
+        assert set_str.members() == {_STR_APPLE}
 
-    def test_discard_existing_element(self, default_set_str):
-        """测试移除一个存在的字符串元素。"""
-        default_set_str.discard("banana")
-        assert len(default_set_str) == 2
-        assert "banana" not in default_set_str
+    def test_case_sensitivity(self, set_str: RedisSetStr) -> None:
+        set_str.add(_STR_APPLE.capitalize())
+        set_str.add(_STR_APPLE)
 
-    def test_discard_non_existing_element(self, default_set_str):
-        """测试移除一个不存在的元素，不应引发错误。"""
-        initial_len = len(default_set_str)
-        default_set_str.discard("grape")
-        assert len(default_set_str) == initial_len
+        assert len(set_str) == 2
+        assert _STR_APPLE.capitalize() in set_str
+        assert _STR_APPLE in set_str
+        assert _STR_APPLE.upper() not in set_str
 
-    def test_iteration_and_contents(self, default_set_str):
-        """测试集合的迭代。"""
-        expected = {"apple", "banana", "cherry"}
-        actual = set(default_set_str)
-        assert actual == expected
+    def test_empty_string_round_trip(self, set_str: RedisSetStr) -> None:
+        assert set_str.add("") is True
+        assert len(set_str) == 1
+        assert "" in set_str
+        assert set_str.members() == {""}
+        assert set_str.pop() == ""
 
-    def test_case_sensitivity(self, default_set_str):
-        """测试字符串集合是大小写敏感的。"""
-        # 'Apple' 和 'apple' 是两个不同的元素
-        default_set_str.add("Apple")
-        assert len(default_set_str) == 4
-        assert "Apple" in default_set_str
-        assert "apple" in default_set_str  # 保持不变
+    def test_unicode_round_trip_and_raw_encoding(
+        self, raw_client: redis.Redis, key: str
+    ) -> None:
+        instance = RedisSetStr(key, redis_uri=REDIS_URI)
 
-    def test_contains_case_sensitivity(self, default_set_str):
-        """测试成员资格检查是大小写敏感的。"""
-        # 集合中有 'apple'
-        assert "apple" in default_set_str
-        # 集合中没有 'APPLE'
-        assert "APPLE" not in default_set_str
+        instance.add(_UNICODE_VALUE)
 
-    def test_type_enforcement_on_add(self, empty_set_str):
-        """测试尝试添加非字符串类型时是否引发 TypeError。"""
-        # Pytest 的 pytest.raises 上下文管理器用于检查异常
-        with pytest.raises(TypeError):
-            empty_set_str.add(123)  # 整数
+        assert raw_client.smembers(key) == {_UNICODE_VALUE.encode("utf-8")}
+        assert instance.members() == {_UNICODE_VALUE}
 
-        with pytest.raises(TypeError):
-            empty_set_str.add(True)  # 布尔值
+    def test_clear_returns_bool(self, set_str: RedisSetStr) -> None:
+        set_str.add(_STR_APPLE)
+        set_str.add(_STR_BANANA)
 
-        with pytest.raises(TypeError):
-            empty_set_str.add(["list"])  # 列表
-
-    def test_repr(self, default_set_str, test_values_str):
-        """测试 __repr__ 方法。"""
-        items = repr(default_set_str).split(", ")
-        assert set(items) == set(test_values_str)
-
-    def test_as_set(self, default_set_str, test_values_str):
-        assert default_set_str == set(test_values_str)
-
-
-@pytest.fixture
-def test_values_int():
-    return (10, 20, 30)
-
-
-@pytest.fixture
-def empty_set_int():
-    return RedisSetInt(redis_uri=REDIS_URI)
-
-
-@pytest.fixture
-def default_set_int(test_values_int):
-    return RedisSetInt(test_values_int, redis_uri=REDIS_URI)
+        assert set_str.clear() is True
+        assert len(set_str) == 0
+        assert set_str.clear() is False
 
 
 class TestRedisSetInt:
-    def test_initial_empty_set_is_empty(self, empty_set_int):
-        """测试一个新创建的集合是否为空。"""
-        assert len(empty_set_int) == 0
-        assert 5 not in empty_set_int
+    def test_initial_set_is_empty(self, set_int: RedisSetInt) -> None:
+        assert len(set_int) == 0
+        assert _INT_TEN not in set_int
+        assert set_int.members() == set()
 
-    def test_add_element(self, empty_set_int):
-        """测试添加一个元素。"""
-        empty_set_int.add(1)
-        assert len(empty_set_int) == 1
-        assert 1 in empty_set_int
+    def test_add_returns_bool(self, set_int: RedisSetInt) -> None:
+        assert set_int.add(_INT_TEN) is True
+        assert set_int.add(_INT_TEN) is False
+        assert set_int.add(_INT_TWENTY) is True
+        assert len(set_int) == 2
+        assert _INT_TEN in set_int
+        assert _INT_THIRTY not in set_int
+        assert set_int.members() == {_INT_TEN, _INT_TWENTY}
 
-    def test_add_duplicate_element(self, default_set_int):
-        """测试添加重复元素，长度不应改变。"""
-        initial_len = len(default_set_int)
-        default_set_int.add(20)  # 20 已经存在
-        assert len(default_set_int) == initial_len
-        assert 20 in default_set_int
+    def test_discard_returns_bool(self, set_int: RedisSetInt) -> None:
+        set_int.add(_INT_TEN)
+        set_int.add(_INT_TWENTY)
 
-    def test_discard_existing_element(self, default_set_int):
-        """测试移除一个存在的元素。"""
-        default_set_int.discard(20)
-        print(len(default_set_int))
-        assert len(default_set_int) == 2
-        assert 20 not in default_set_int
+        assert set_int.discard(_INT_TWENTY) is True
+        assert set_int.discard(_INT_TWENTY) is False
+        assert len(set_int) == 1
+        assert _INT_TWENTY not in set_int
+        assert set_int.members() == {_INT_TEN}
 
-    def test_discard_non_existing_element(self, default_set_int):
-        """测试移除一个不存在的元素，不应引发错误，长度不应改变。"""
-        initial_len = len(default_set_int)
-        default_set_int.discard(99)  # 99 不存在
-        assert len(default_set_int) == initial_len
-        assert 99 not in default_set_int
+    def test_zero_and_negative_round_trip(
+        self, raw_client: redis.Redis, key: str
+    ) -> None:
+        instance = RedisSetInt(key, redis_uri=REDIS_URI)
 
-    def test_iteration(self, default_set_int, test_values_int):
-        """测试集合的迭代。"""
-        # 将集合转换为列表并检查所有元素
-        items = sorted(list(default_set_int))
-        assert items == list(test_values_int)
+        assert instance.add(0) is True
+        assert instance.add(-5) is True
 
-    def test_type_enforcement_on_add(self, empty_set_int):
-        """测试尝试添加非整数类型时是否引发 TypeError。"""
-        # 使用 pytest.raises 来检查期望的异常
+        assert raw_client.smembers(key) == {b"0", b"-5"}
+        assert instance.members() == {0, -5}
+        assert 0 in instance
+        assert -5 in instance
+
+    def test_raw_encoding_is_decimal_ascii(
+        self, raw_client: redis.Redis, key: str
+    ) -> None:
+        instance = RedisSetInt(key, redis_uri=REDIS_URI)
+
+        instance.add(42)
+
+        assert raw_client.smembers(key) == {b"42"}
+        assert instance.members() == {42}
+
+    def test_clear_returns_bool(self, set_int: RedisSetInt) -> None:
+        set_int.add(_INT_TEN)
+
+        assert set_int.clear() is True
+        assert len(set_int) == 0
+        assert set_int.clear() is False
+
+    def test_bool_is_rejected(self, set_int: RedisSetInt) -> None:
         with pytest.raises(TypeError):
-            empty_set_int.add("hello")
-
+            set_int.add(True)
         with pytest.raises(TypeError):
-            empty_set_int.add(3.14)
+            set_int.add(False)
+        with pytest.raises(TypeError):
+            set_int.discard(True)
 
-    def test_initialization_with_non_int_raises_error(
+        assert True not in set_int
+        assert False not in set_int
+
+    def test_bool_rejection_emits_no_commands(
         self,
-    ):
-        """测试用非 int 迭代器初始化时是否引发 TypeError。"""
-        # 异常应在第一次调用 add() 时发生
+        make_recorded_set: Callable[[type, str], tuple[Any, RecordingClient]],
+        key: str,
+    ) -> None:
+        instance, proxy = make_recorded_set(RedisSetInt, key)
+
         with pytest.raises(TypeError):
-            RedisSetInt([1, 2, "a", 4])  # type: ignore
-
-    def test_repr(self, default_set_int, test_values_int):
-        """测试 __repr__ 方法。"""
-        items = [int(item) for item in repr(default_set_int).split(", ")]
-        assert set(items) == set(test_values_int)
-
-    def test_iter(self, default_set_int):
-        """测试 __iter__ 方法。"""
-        for item in default_set_int:
-            assert isinstance(item, int)
-
-
-@pytest.fixture
-def test_values_uuid():
-    """返回一个包含三个唯一 UUID 对象的元组。"""
-    # 确保每次测试运行时 UUID 都是唯一的
-    return (uuid4(), uuid4(), uuid4())
-
-
-@pytest.fixture
-def empty_set_uuid():
-    """返回一个空的 UuidMutableSet 实例。"""
-    return RedisSetUUID(redis_uri=REDIS_URI)
-
-
-@pytest.fixture
-def default_set_uuid(test_values_uuid):
-    """返回一个包含三个 UUID 的实例。"""
-    return RedisSetUUID(test_values_uuid, redis_uri=REDIS_URI)
-
-
-class TestRedisSetUUID:
-    def test_initial_set_is_empty(self, empty_set_uuid):
-        """测试一个新创建的集合是否为空。"""
-        assert len(empty_set_uuid) == 0
-
-    def test_add_and_membership(self, empty_set_uuid, test_values_uuid):
-        """测试添加 UUID 对象和成员资格。"""
-        u1, u2, _ = test_values_uuid
-
-        empty_set_uuid.add(u1)
-        empty_set_uuid.add(u2)
-
-        assert len(empty_set_uuid) == 2
-        assert u1 in empty_set_uuid
-        assert u2 in empty_set_uuid
-
-    def test_add_duplicate_uuid(self, default_set_uuid, test_values_uuid):
-        """测试添加重复 UUID,长度不应改变。"""
-        initial_len = len(default_set_uuid)
-        u1, _, _ = test_values_uuid
-
-        default_set_uuid.add(u1)  # u1 已经存在
-        assert len(default_set_uuid) == initial_len
-
-    def test_discard_existing_uuid(self, default_set_uuid, test_values_uuid):
-        """测试移除一个存在的 UUID 元素。"""
-        u2 = test_values_uuid[1]
-
-        default_set_uuid.discard(u2)
-        assert len(default_set_uuid) == 2
-        assert u2 not in default_set_uuid
-
-    def test_discard_non_existing_uuid(self, default_set_uuid):
-        """测试移除一个不存在的 UUID, 不应引发错误。"""
-        initial_len = len(default_set_uuid)
-
-        # 创建一个新的、不在集合中的 UUID
-        new_uuid = uuid4()
-        default_set_uuid.discard(new_uuid)
-
-        assert len(default_set_uuid) == initial_len
-
-    def test_iteration_and_contents(self, default_set_uuid, test_values_uuid):
-        """测试集合的迭代。"""
-        expected = set(test_values_uuid)
-        actual = set(default_set_uuid)
-
-        # 因为 UUID 是不可变对象,它们可以被安全地用作 set 元素并进行比较
-        assert actual == expected
-
-    def test_iteration(self, default_set_uuid, test_values_uuid):
-        """测试集合的迭代。"""
-        # 将集合转换为列表并检查所有元素
-        items = sorted(list(default_set_uuid))
-        assert items == sorted(test_values_uuid)
-
-    def test_initialization_with_non_int_raises_error(
-        self,
-    ):
-        """测试用非 int 迭代器初始化时是否引发 TypeError。"""
-        # 异常应在第一次调用 add() 时发生
+            instance.add(True)
         with pytest.raises(TypeError):
-            RedisSetUUID([uuid4(), uuid4(), 4, "aa"])  # type: ignore
+            instance.discard(False)
+        assert True not in instance
+        assert False not in instance
 
-    def test_repr(self, default_set_uuid, test_values_uuid):
-        """测试 __repr__ 方法。"""
-        items = [UUID(item) for item in repr(default_set_uuid).split(", ")]
-        assert set(items) == set(test_values_uuid)
+        assert proxy.calls == []
+
+
+def test_uuid_initial_set_is_empty(set_uuid: RedisSetUUID) -> None:
+    assert len(set_uuid) == 0
+    assert _UUID_VALUE not in set_uuid
+    assert set_uuid.members() == set()
+
+
+def test_uuid_add_discard_and_contains(set_uuid: RedisSetUUID) -> None:
+    other = uuid4()
+
+    assert set_uuid.add(_UUID_VALUE) is True
+    assert set_uuid.add(_UUID_VALUE) is False
+    assert set_uuid.add(other) is True
+    assert len(set_uuid) == 2
+    assert _UUID_VALUE in set_uuid
+    assert set_uuid.members() == {_UUID_VALUE, other}
+
+    assert set_uuid.discard(other) is True
+    assert set_uuid.discard(other) is False
+    assert len(set_uuid) == 1
+    assert other not in set_uuid
+
+
+def test_uuid_raw_encoding_is_standard_hyphenated_string(
+    raw_client: redis.Redis, key: str
+) -> None:
+    instance = RedisSetUUID(key, redis_uri=REDIS_URI)
+
+    instance.add(_UUID_VALUE)
+
+    expected = str(_UUID_VALUE).encode("ascii")
+    assert len(expected) == _UUID_STRING_LENGTH
+    assert b"-" in expected
+    assert raw_client.smembers(key) == {expected}
+    assert instance.members() == {_UUID_VALUE}
+
+
+def test_uuid_clear_returns_bool(set_uuid: RedisSetUUID) -> None:
+    set_uuid.add(_UUID_VALUE)
+
+    assert set_uuid.clear() is True
+    assert len(set_uuid) == 0
+    assert set_uuid.clear() is False
+
+
+@pytest.mark.parametrize(
+    ("set_cls", "value"),
+    [
+        (RedisSetStr, "alpha"),
+        (RedisSetInt, 42),
+        (RedisSetUUID, _UUID_VALUE),
+    ],
+)
+def test_pop_uses_spop_without_smembers(
+    make_recorded_set: Callable[[type, str], tuple[Any, RecordingClient]],
+    key: str,
+    set_cls: type,
+    value: object,
+) -> None:
+    instance, proxy = make_recorded_set(set_cls, key)
+    instance.add(value)
+    proxy.calls.clear()
+
+    popped = instance.pop()
+
+    assert popped == value
+    assert proxy.calls == ["spop"]
+    assert "smembers" not in proxy.calls
+    assert value not in instance
+    assert len(instance) == 0
+
+    proxy.calls.clear()
+    with pytest.raises(KeyError) as exc_info:
+        instance.pop()
+    assert exc_info.value.args == (key,)
+    assert proxy.calls == ["spop"]
+
+
+@pytest.mark.parametrize(
+    ("set_cls", "invalid"),
+    [
+        (RedisSetStr, 123),
+        (RedisSetStr, True),
+        (RedisSetStr, ["list"]),
+        (RedisSetInt, "1"),
+        (RedisSetInt, 1.5),
+        (RedisSetInt, True),
+        (RedisSetUUID, str(_UUID_VALUE)),
+        (RedisSetUUID, 1),
+    ],
+)
+def test_invalid_type_add_and_discard_raise_without_commands(
+    make_recorded_set: Callable[[type, str], tuple[Any, RecordingClient]],
+    key: str,
+    set_cls: type,
+    invalid: object,
+) -> None:
+    instance, proxy = make_recorded_set(set_cls, key)
+
+    with pytest.raises(TypeError):
+        instance.add(invalid)
+    with pytest.raises(TypeError):
+        instance.discard(invalid)
+
+    assert proxy.calls == []
+
+
+@pytest.mark.parametrize(
+    ("set_cls", "invalid"),
+    [
+        (RedisSetStr, 123),
+        (RedisSetStr, True),
+        (RedisSetInt, "1"),
+        (RedisSetInt, True),
+        (RedisSetInt, 1.0),
+        (RedisSetUUID, str(_UUID_VALUE)),
+        (RedisSetUUID, 1),
+    ],
+)
+def test_invalid_type_contains_is_false_without_commands(
+    make_recorded_set: Callable[[type, str], tuple[Any, RecordingClient]],
+    key: str,
+    set_cls: type,
+    invalid: object,
+) -> None:
+    instance, proxy = make_recorded_set(set_cls, key)
+
+    assert invalid not in instance
+    assert proxy.calls == []
+
+
+@pytest.mark.parametrize("set_cls", [RedisSetStr, RedisSetInt, RedisSetUUID])
+def test_not_mutableset_and_not_iterable(
+    make_recorded_set: Callable[[type, str], tuple[Any, RecordingClient]],
+    key: str,
+    set_cls: type,
+) -> None:
+    instance, _ = make_recorded_set(set_cls, key)
+
+    assert not isinstance(instance, MutableSet)
+    assert not hasattr(instance, "__iter__")
+    with pytest.raises(TypeError):
+        iter(instance)

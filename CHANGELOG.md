@@ -2,6 +2,17 @@
 
 ## Next
 
+## 1.13.0 - 20261217
+
+- Breaking changes:
+  - feat!: rework Redis set wrapper
+    - drop MutableSet inheritance, iteration, and constructor clear/iterable side effects
+    - add explicit add/discard/pop/clear/members with bool return values
+    - use SPOP in pop() instead of SMEMBERS
+    - reject bool in RedisSetInt and encode RedisSetUUID as the standard hyphenated string
+    - make __repr__ include only the class name and key without reading Redis
+- docs: add a Redis set usage section to README
+
 ## 1.12.0 - 20261209
 
 - Breaking changes:
