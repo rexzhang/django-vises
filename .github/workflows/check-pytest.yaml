@@ -20,6 +20,7 @@ jobs:
     services:
       redis:
         # https://docs.github.com/en/actions/tutorials/use-containerized-services/create-redis-service-containers#running-jobs-directly-on-the-runner-machine
+        # 测试使用 XACKDEL，依赖 Redis >= 8.2；浮动 tag 跟随最新稳定版
         image: redis
         ports:
           # Maps port 6379 on service container to the host

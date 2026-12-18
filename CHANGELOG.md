@@ -2,6 +2,13 @@
 
 ## Next
 
+## 1.14.0 - 20261218
+
+- feat: 新增异步 Redis Stream 封装 django_vises.db.redis_stream
+  - 支持读写、范围查询、尾读、删除、裁剪与 async with 生命周期
+  - 支持消费组管理、PEL 迭代与观测、孤儿认领及确认
+  - 提供 wait_capacity 背压原语与原始 bytes 字段读写
+  - XACKDEL 需要 Redis >= 8.2 与 redis-py 8.2
 - docs: 重写中文文档体系并补充文档校验
   - 新增 docs/、AGENTS.md 与中文源码注释，重写 README、CHANGELOG 与示例 README
   - 新增 tests/test_docs.py 校验 UTF-8、相对链接、Python 代码块与 Markdown 格式

@@ -1,5 +1,5 @@
 # database
-redis[hiredis]>=5.0.0
+redis[hiredis]~=8.2
 psycopg[binary,pool]
 influxdb-client[ciso]
 clickhouse-connect[async]~=1.14.0  # db.clickhouse 封装 (sync+async)
